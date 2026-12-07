@@ -1,0 +1,1615 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>ASCII Player — Real-Time Shader &amp; Video Renderer</title>
+  <style>
+    :root {
+      --glass: rgba(16, 18, 24, 0.72);
+      --glass-strong: rgba(18, 20, 28, 0.88);
+      --border: rgba(255, 255, 255, 0.11);
+      --border-hi: rgba(255, 255, 255, 0.24);
+      --text: #eef1f7;
+      --muted: #8b94a6;
+      --accent: #5eead4;
+      --accent-soft: rgba(94, 234, 212, 0.16);
+      --mono: ui-monospace, "JetBrains Mono", "Fira Code", "Cascadia Mono", Menlo, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000;
+      color: var(--text);
+      font-family: var(--sans);
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      background: #000;
+      position: relative;
+    }
+
+    .stage {
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+      background: #000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    #asciiCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+      touch-action: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    /* Top-left status pill */
+    .status-pill {
+      position: absolute;
+      top: calc(14px + env(safe-area-inset-top));
+      left: calc(14px + env(safe-area-inset-left));
+      z-index: 20;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--glass);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11px;
+      letter-spacing: 0.03em;
+      color: var(--text);
+      transition: opacity 0.25s ease, transform 0.25s ease;
+      pointer-events: none;
+    }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 8px var(--accent);
+    }
+    .status-sep { color: rgba(255,255,255,0.22); }
+    .status-mode { color: var(--accent); font-weight: 600; }
+
+    /* Floating bottom dock */
+    .dock-wrap {
+      position: absolute;
+      left: 50%;
+      bottom: calc(16px + env(safe-area-inset-bottom));
+      transform: translateX(-50%);
+      z-index: 30;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      max-width: calc(100vw - 24px);
+      transition: opacity 0.28s ease, transform 0.28s ease;
+    }
+
+    .app.idle .dock-wrap,
+    .app.idle .status-pill {
+      opacity: 0.32;
+    }
+    .dock-wrap:hover,
+    .app.popover-open .dock-wrap {
+      opacity: 1 !important;
+    }
+
+    .app.hud-hidden .dock-wrap,
+    .app.hud-hidden .status-pill {
+      opacity: 0 !important;
+      pointer-events: none;
+      transform: translateX(-50%) translateY(14px);
+    }
+    .app.hud-hidden .status-pill {
+      transform: translateY(-10px);
+    }
+
+    .hud-restore {
+      position: absolute;
+      right: calc(14px + env(safe-area-inset-right));
+      bottom: calc(14px + env(safe-area-inset-bottom));
+      z-index: 35;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+    .app.hud-hidden .hud-restore {
+      opacity: 0.72;
+      pointer-events: auto;
+    }
+    .app.hud-hidden .hud-restore:hover { opacity: 1; }
+
+    .dock {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 10px;
+      border-radius: 16px;
+      background: var(--glass);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--border);
+      box-shadow: 0 12px 36px rgba(0,0,0,0.65);
+    }
+
+    .group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .divider {
+      width: 1px;
+      height: 22px;
+      background: var(--border);
+      margin: 0 4px;
+    }
+
+    button, .pill-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: rgba(255,255,255,0.05);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 10px;
+      border-radius: 10px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.1s ease;
+      white-space: nowrap;
+      -webkit-tap-highlight-color: transparent;
+    }
+    button:hover {
+      background: rgba(255,255,255,0.12);
+      border-color: var(--border-hi);
+    }
+    button:active { transform: scale(0.97); }
+    button.active {
+      background: var(--accent-soft);
+      border-color: rgba(94, 234, 212, 0.45);
+      color: var(--accent);
+    }
+    button.icon-btn {
+      padding: 6px 9px;
+      font-family: var(--mono);
+    }
+
+    .scrubber-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 4px;
+    }
+    .time-label {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--muted);
+      min-width: 72px;
+      text-align: center;
+    }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      background: rgba(255,255,255,0.14);
+      height: 4px;
+      border-radius: 999px;
+      outline: none;
+      cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: 2px solid #0b0d12;
+      box-shadow: 0 0 8px rgba(94,234,212,0.55);
+    }
+    input[type="range"]::-moz-range-thumb {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      background: var(--accent);
+      border: 2px solid #0b0d12;
+    }
+
+    #scrubber { width: 130px; }
+
+    /* Settings Popover */
+    .popover {
+      width: min(410px, calc(100vw - 24px));
+      max-height: calc(100dvh - 140px);
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding: 14px 16px;
+      border-radius: 16px;
+      background: var(--glass-strong);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--border-hi);
+      box-shadow: 0 18px 48px rgba(0,0,0,0.8);
+      display: none;
+      flex-direction: column;
+      gap: 11px;
+    }
+    .popover.open { display: flex; }
+
+    .pop-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .pop-label {
+      font-size: 12px;
+      color: var(--muted);
+      min-width: 126px;
+    }
+    .seg {
+      display: inline-flex;
+      gap: 3px;
+      background: rgba(255,255,255,0.04);
+      padding: 3px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+    }
+    .seg button {
+      padding: 4px 8px;
+      font-size: 11px;
+      border-radius: 7px;
+      background: transparent;
+      border-color: transparent;
+    }
+    .seg button.active {
+      background: var(--accent-soft);
+      border-color: rgba(94,234,212,0.4);
+      color: var(--accent);
+    }
+    .slider-row {
+      display: grid;
+      grid-template-columns: 128px 1fr 44px;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+    }
+    .slider-row span:first-child { color: var(--muted); }
+    .slider-val {
+      font-family: var(--mono);
+      font-size: 11px;
+      text-align: right;
+      color: var(--text);
+    }
+
+    /* Drop overlay */
+    .drop-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      background: rgba(6, 10, 14, 0.84);
+      backdrop-filter: blur(8px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      border: 2px dashed var(--accent);
+      margin: 14px;
+      border-radius: 20px;
+      pointer-events: none;
+    }
+    .drop-overlay.visible { display: flex; }
+    .drop-card {
+      text-align: center;
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .drop-card p {
+      margin-top: 6px;
+      font-size: 13px;
+      color: var(--muted);
+      font-weight: 400;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      top: calc(16px + env(safe-area-inset-top));
+      right: calc(16px + env(safe-area-inset-right));
+      z-index: 60;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: var(--glass-strong);
+      border: 1px solid var(--border-hi);
+      font-size: 12px;
+      color: var(--text);
+      opacity: 0;
+      transform: translateY(-8px);
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      pointer-events: none;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    .hidden { display: none !important; }
+
+    @media (max-width: 640px) {
+      .status-pill { font-size: 10px; padding: 5px 9px; gap: 6px; }
+      .dock { padding: 6px 8px; gap: 5px; border-radius: 14px; }
+      .divider { display: none; }
+      button { min-height: 36px; padding: 6px 9px; }
+      input[type="range"]::-webkit-slider-thumb { width: 16px; height: 16px; }
+      input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; }
+      #scrubber { width: 96px; }
+      .time-label { min-width: 64px; font-size: 10px; }
+      .popover { padding: 12px; gap: 9px; }
+      .pop-row { flex-wrap: wrap; }
+      .pop-label { min-width: 0; }
+      .slider-row { grid-template-columns: 110px 1fr 38px; gap: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app" id="app">
+    <main class="stage" id="stage">
+      <canvas id="asciiCanvas"></canvas>
+
+      <div class="status-pill" id="statusPill">
+        <span class="status-dot"></span>
+        <span id="fpsText">60 FPS</span>
+        <span class="status-sep">|</span>
+        <span id="gridText">112×64</span>
+        <span class="status-sep">|</span>
+        <span class="status-mode" id="modeBadge">ASCII + SOBEL</span>
+      </div>
+
+      <button class="hud-restore" id="restoreHudBtn" title="Показать интерфейс (H)">HUD (H)</button>
+
+      <div class="dock-wrap" id="dockWrap">
+        <div class="popover" id="settingsPopover">
+          <div class="pop-row">
+            <span class="pop-label">Режим рендера</span>
+            <div class="seg" id="modeSeg">
+              <button data-mode="ascii" class="active">ASCII</button>
+              <button data-mode="blocks">Blocks ▀</button>
+            </div>
+          </div>
+          <div class="pop-row">
+            <span class="pop-label">Палитра</span>
+            <div class="seg" id="paletteSeg">
+              <button data-palette="color" class="active">Color</button>
+              <button data-palette="matrix">Matrix</button>
+              <button data-palette="amber">Amber</button>
+              <button data-palette="mono">Mono</button>
+            </div>
+          </div>
+          <div class="pop-row">
+            <span class="pop-label">Символы (Ramp)</span>
+            <div class="seg" id="rampSeg">
+              <button data-ramp="classic" class="active">Classic</button>
+              <button data-ramp="detailed">Detailed</button>
+              <button data-ramp="minimal">Minimal</button>
+            </div>
+          </div>
+          <label class="slider-row">
+            <span>Плотность (Cols)</span>
+            <input type="range" id="colsRange" min="40" max="180" step="2" value="112" />
+            <span class="slider-val" id="colsVal">112</span>
+          </label>
+          <label class="slider-row">
+            <span>Края Sobel (Edges)</span>
+            <input type="range" id="edgesRange" min="0" max="1" step="0.05" value="0.65" />
+            <span class="slider-val" id="edgesVal">0.65</span>
+          </label>
+          <label class="slider-row">
+            <span>Насыщенность</span>
+            <input type="range" id="satRange" min="0" max="2.4" step="0.05" value="1.35" />
+            <span class="slider-val" id="satVal">1.35</span>
+          </label>
+          <label class="slider-row">
+            <span>Фон ячеек (BG Tint)</span>
+            <input type="range" id="tintRange" min="0" max="0.45" step="0.01" value="0.18" />
+            <span class="slider-val" id="tintVal">0.18</span>
+          </label>
+          <label class="slider-row">
+            <span>Свечение (Bloom)</span>
+            <input type="range" id="bloomRange" min="0" max="1" step="0.05" value="0.40" />
+            <span class="slider-val" id="bloomVal">0.40</span>
+          </label>
+        </div>
+
+        <div class="dock">
+          <div class="group">
+            <button id="srcDemoBtn" class="active" title="Процедурный букет">Букет</button>
+            <button id="srcFileBtn" title="Загрузить видео или фото">Видео / Фото</button>
+          </div>
+          <div class="divider"></div>
+          <div class="group">
+            <button id="playPauseBtn" class="icon-btn" title="Пауза / Старт (Space)">❚❚</button>
+            <div class="scrubber-wrap" id="scrubberWrap">
+              <input type="range" id="scrubber" min="0" max="16" step="0.05" value="0" />
+              <span class="time-label" id="timeLabel">0:00 / 0:16</span>
+            </div>
+            <button id="muteBtn" class="icon-btn hidden" title="Звук видео">🔇</button>
+          </div>
+          <div class="divider"></div>
+          <div class="group">
+            <button id="settingsBtn" title="Параметры шейдера">Настройки</button>
+            <button id="pngBtn" class="icon-btn" title="Скачать PNG (S)">PNG</button>
+            <button id="copyBtn" class="icon-btn" title="Копировать ASCII кадр">Copy</button>
+            <button id="hideHudBtn" class="icon-btn" title="Скрыть интерфейс (H)">H</button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div class="drop-overlay" id="dropOverlay">
+    <div class="drop-card">
+      Перетащите видео или изображение сюда
+      <p>MP4, WebM, PNG, JPG, WebP — рендеринг полностью локальный</p>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <input type="file" id="fileInput" accept="video/*,image/*" class="hidden" />
+
+  <script>
+    // --- ENGINE START ---
+    const RAMPS = {
+      classic: " .:-=+*#%@",
+      detailed: " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$",
+      minimal: " ·:+*#%@",
+    };
+
+    const EDGE_CHARS = ["-", "\\", "|", "/"];
+
+    function buildContrastLut(contrast = 1.12, gamma = 1.0) {
+      const lut = new Uint8ClampedArray(256);
+      for (let i = 0; i < 256; i++) {
+        const norm = Math.pow(i / 255, gamma);
+        const contrasted = (norm - 0.5) * contrast + 0.5;
+        lut[i] = Math.max(0, Math.min(255, Math.round(contrasted * 255)));
+      }
+      return lut;
+    }
+
+    function boostSaturation(r, g, b, sat) {
+      if (sat === 1) return [r, g, b];
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      if (max === min) return [r, g, b];
+      const d = max - min;
+      const s = max === 0 ? 0 : d / max;
+      const newS = Math.max(0, Math.min(1, s * sat));
+      if (s === 0) return [r, g, b];
+      const scale = newS / s;
+      return [
+        Math.max(0, Math.min(255, Math.round(max - (max - r) * scale))),
+        Math.max(0, Math.min(255, Math.round(max - (max - g) * scale))),
+        Math.max(0, Math.min(255, Math.round(max - (max - b) * scale))),
+      ];
+    }
+
+    function applyPalette(r, g, b, lum, palette) {
+      if (palette === "color") return [r, g, b];
+      const intensity = Math.min(255, Math.round(lum * 255));
+      if (palette === "matrix") {
+        return [Math.round(intensity * 0.16), Math.min(255, Math.round(intensity * 1.05 + 12)), Math.round(intensity * 0.28)];
+      }
+      if (palette === "amber") {
+        return [Math.min(255, Math.round(intensity * 1.08 + 10)), Math.round(intensity * 0.72), Math.round(intensity * 0.14)];
+      }
+      // mono
+      return [intensity, intensity, intensity];
+    }
+
+    function normalizeForegroundColor(r, g, b) {
+      const v = Math.max(r, g, b, 1);
+      return [
+        Math.min(255, Math.round(r * 0.4 + r * (255 / v) * 0.6)),
+        Math.min(255, Math.round(g * 0.4 + g * (255 / v) * 0.6)),
+        Math.min(255, Math.round(b * 0.4 + b * (255 / v) * 0.6)),
+      ];
+    }
+
+    /**
+     * Pure pixel-to-ASCII/Blocks converter mirroring ascii_player.py:
+     * - LUT contrast + saturation boost
+     * - Luminance ramp with black cutoff
+     * - 3x3 Sobel directional contours (- \ | /)
+     * - Foreground brightness normalization + subtle bgTint
+     */
+    function convertFrame(pixels, cols, rows, options = {}) {
+      const {
+        mode = "ascii",
+        ramp = RAMPS.classic,
+        edges = 0.65,
+        saturation = 1.35,
+        bgTint = 0.18,
+        palette = "color",
+        lut = DEFAULT_LUT,
+        pointer = null,
+      } = options;
+
+      const total = cols * rows;
+      const glyphs = new Array(total);
+      const fg = new Uint8ClampedArray(total * 3);
+      const bg = new Uint8ClampedArray(total * 3);
+
+      if (mode === "blocks") {
+        // Expects pixels sampled at (cols, rows * 2)
+        for (let y = 0; y < rows; y++) {
+          for (let x = 0; x < cols; x++) {
+            const idx = y * cols + x;
+            const topOff = ((2 * y) * cols + x) * 4;
+            const botOff = ((2 * y + 1) * cols + x) * 4;
+
+            let tr = lut[pixels[topOff]];
+            let tg = lut[pixels[topOff + 1]];
+            let tb = lut[pixels[topOff + 2]];
+            let br = lut[pixels[botOff]];
+            let bgc = lut[pixels[botOff + 1]];
+            let bb = lut[pixels[botOff + 2]];
+
+            [tr, tg, tb] = boostSaturation(tr, tg, tb, saturation);
+            [br, bgc, bb] = boostSaturation(br, bgc, bb, saturation);
+
+            const tLum = (0.299 * tr + 0.587 * tg + 0.114 * tb) / 255;
+            const bLum = (0.299 * br + 0.587 * bgc + 0.114 * bb) / 255;
+
+            if (tLum < 0.04 && bLum < 0.04) {
+              glyphs[idx] = " ";
+              continue;
+            }
+
+            if (pointer) {
+              const dist = Math.hypot(x - pointer.col, y - pointer.row);
+              if (dist < pointer.radiusCols) {
+                const boost = 1 + 0.25 * (1 - dist / pointer.radiusCols);
+                tr = Math.min(255, Math.round(tr * boost));
+                tg = Math.min(255, Math.round(tg * boost));
+                tb = Math.min(255, Math.round(tb * boost));
+                br = Math.min(255, Math.round(br * boost));
+                bgc = Math.min(255, Math.round(bgc * boost));
+                bb = Math.min(255, Math.round(bb * boost));
+              }
+            }
+
+            [tr, tg, tb] = applyPalette(tr, tg, tb, tLum, palette);
+            [br, bgc, bb] = applyPalette(br, bgc, bb, bLum, palette);
+            const [ftr, ftg, ftb] = tLum >= 0.04 ? normalizeForegroundColor(tr, tg, tb) : [0, 0, 0];
+
+            glyphs[idx] = "▀";
+            const p3 = idx * 3;
+            fg[p3] = ftr; fg[p3 + 1] = ftg; fg[p3 + 2] = ftb;
+            bg[p3] = br;  bg[p3 + 1] = bgc; bg[p3 + 2] = bb;
+          }
+        }
+        return { glyphs, fg, bg, cols, rows };
+      }
+
+      // Standard ASCII + Sobel directional edge pipeline
+      const rgb = new Uint8ClampedArray(total * 3);
+      const lum = new Float32Array(total);
+      const rampLen = ramp.length;
+
+      for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < cols; x++) {
+          const i = y * cols + x;
+          const p4 = i * 4;
+          let r = lut[pixels[p4]];
+          let g = lut[pixels[p4 + 1]];
+          let b = lut[pixels[p4 + 2]];
+
+          [r, g, b] = boostSaturation(r, g, b, saturation);
+
+          if (pointer) {
+            const dist = Math.hypot(x - pointer.col, y - pointer.row);
+            if (dist < pointer.radiusCols) {
+              const boost = 1 + 0.25 * (1 - dist / pointer.radiusCols);
+              r = Math.min(255, Math.round(r * boost));
+              g = Math.min(255, Math.round(g * boost));
+              b = Math.min(255, Math.round(b * boost));
+            }
+          }
+
+          const l = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+          lum[i] = l;
+          const [pr, pg, pb] = applyPalette(r, g, b, l, palette);
+          const p3 = i * 3;
+          rgb[p3] = pr;
+          rgb[p3 + 1] = pg;
+          rgb[p3 + 2] = pb;
+
+          if (l < 0.055) {
+            glyphs[i] = " ";
+          } else {
+            const rIdx = Math.min(rampLen - 1, Math.max(0, Math.floor(l * (rampLen - 1) + 0.5)));
+            glyphs[i] = ramp[rIdx];
+          }
+        }
+      }
+
+      // 3x3 Sobel directional contours
+      if (edges > 0 && cols >= 3 && rows >= 3) {
+        const threshold = 0.8 - 0.6 * edges;
+        for (let y = 1; y < rows - 1; y++) {
+          const rowOff = y * cols;
+          for (let x = 1; x < cols - 1; x++) {
+            const i = rowOff + x;
+            if (lum[i] <= 0.12) continue;
+
+            const tl = lum[i - cols - 1];
+            const t  = lum[i - cols];
+            const tr = lum[i - cols + 1];
+            const l  = lum[i - 1];
+            const r  = lum[i + 1];
+            const bl = lum[i + cols - 1];
+            const b  = lum[i + cols];
+            const br = lum[i + cols + 1];
+
+            const gx = -tl + tr - 2 * l + 2 * r - bl + br;
+            const gy = -tl - 2 * t - tr + bl + 2 * b + br;
+            const mag = Math.hypot(gx, gy) / 4.0;
+
+            if (mag > threshold) {
+              const ang = (Math.atan2(gy, gx) * (180 / Math.PI) + 90.0 + 360.0) % 180.0;
+              const dirIdx = Math.floor(((ang + 22.5) % 180.0) / 45.0) & 3;
+              glyphs[i] = EDGE_CHARS[dirIdx];
+            }
+          }
+        }
+      }
+
+      // Color boost & background cell tint
+      for (let i = 0; i < total; i++) {
+        if (glyphs[i] === " ") continue;
+        const p3 = i * 3;
+        const r = rgb[p3], g = rgb[p3 + 1], b = rgb[p3 + 2];
+        const [fr, fgC, fb] = normalizeForegroundColor(r, g, b);
+        fg[p3] = fr;
+        fg[p3 + 1] = fgC;
+        fg[p3 + 2] = fb;
+        bg[p3] = Math.round(r * bgTint);
+        bg[p3 + 1] = Math.round(g * bgTint);
+        bg[p3 + 2] = Math.round(b * bgTint);
+      }
+
+      return { glyphs, fg, bg, cols, rows };
+    }
+
+    const DEFAULT_LUT = buildContrastLut(1.12, 1.0);
+    // --- ENGINE END ---
+
+    if (typeof window !== "undefined") {
+      window.__asciiEngine = {
+        RAMPS,
+        EDGE_CHARS,
+        buildContrastLut,
+        boostSaturation,
+        normalizeForegroundColor,
+        convertFrame,
+      };
+    }
+
+    // --- PROCEDURAL BOUQUET DEMO (16s seamless loop) ---
+    class BouquetScene {
+      constructor(width = 420, height = 520) {
+        this.width = width;
+        this.height = height;
+        this.duration = 16;
+        this.canvas = document.createElement("canvas");
+        this.canvas.width = width;
+        this.canvas.height = height;
+        this.ctx = this.canvas.getContext("2d");
+
+        // Prebuild deterministic floral layout for crisp visual harmony
+        this.stems = [
+          { x0: 210, y0: 365, cx: 175, cy: 255, x1: 118, y1: 175, delay: 0.00 },
+          { x0: 210, y0: 365, cx: 192, cy: 235, x1: 158, y1: 120, delay: 0.08 },
+          { x0: 210, y0: 365, cx: 210, cy: 225, x1: 212, y1: 102, delay: 0.04 },
+          { x0: 210, y0: 365, cx: 234, cy: 235, x1: 266, y1: 118, delay: 0.12 },
+          { x0: 210, y0: 365, cx: 248, cy: 255, x1: 308, y1: 174, delay: 0.16 },
+          { x0: 210, y0: 365, cx: 185, cy: 270, x1: 132, y1: 238, delay: 0.18 },
+          { x0: 210, y0: 365, cx: 238, cy: 272, x1: 294, y1: 236, delay: 0.22 },
+          { x0: 210, y0: 365, cx: 210, cy: 260, x1: 210, y1: 198, delay: 0.14 },
+        ];
+
+        this.leaves = [
+          { x: 145, y: 278, ang: -0.95, len: 56, hue: 152, delay: 0.12 },
+          { x: 275, y: 276, ang: 0.92,  len: 56, hue: 162, delay: 0.14 },
+          { x: 105, y: 222, ang: -1.18, len: 50, hue: 145, delay: 0.22 },
+          { x: 318, y: 220, ang: 1.15,  len: 52, hue: 168, delay: 0.24 },
+          { x: 170, y: 256, ang: -0.58, len: 46, hue: 156, delay: 0.26 },
+          { x: 252, y: 254, ang: 0.56,  len: 46, hue: 158, delay: 0.28 },
+          { x: 154, y: 158, ang: -0.78, len: 42, hue: 148, delay: 0.30 },
+          { x: 268, y: 156, ang: 0.78,  len: 42, hue: 164, delay: 0.32 },
+        ];
+
+        this.flowers = [
+          // Back/crown blooms
+          { x: 212, y: 104, r: 44, petals: 14, kind: "peony",     c1: "#ff4e6a", c2: "#8f1334", center: "#ffd166", delay: 0.16, phase: 0.2 },
+          { x: 154, y: 122, r: 38, petals: 12, kind: "hydrangea", c1: "#68b5ff", c2: "#22469c", center: "#d4f1ff", delay: 0.22, phase: 1.1 },
+          { x: 272, y: 120, r: 39, petals: 12, kind: "peony",     c1: "#ff8c52", c2: "#9e2b1d", center: "#fff099", delay: 0.25, phase: 2.0 },
+          // Mid layer
+          { x: 112, y: 178, r: 42, petals: 13, kind: "peony",     c1: "#ff5c97", c2: "#7d1249", center: "#ffe184", delay: 0.30, phase: 0.7 },
+          { x: 308, y: 174, r: 41, petals: 13, kind: "hydrangea", c1: "#9f7aea", c2: "#3b237a", center: "#e9d8fd", delay: 0.34, phase: 2.5 },
+          { x: 176, y: 168, r: 34, petals: 10, kind: "ranunculus",c1: "#ffbd59", c2: "#b54909", center: "#4a1b04", delay: 0.38, phase: 1.6 },
+          { x: 248, y: 166, r: 35, petals: 11, kind: "peony",     c1: "#f43f5e", c2: "#6e0d25", center: "#fde047", delay: 0.40, phase: 3.1 },
+          // Foreground hero blooms
+          { x: 210, y: 204, r: 48, petals: 16, kind: "peony",     c1: "#ff3b6b", c2: "#6b0a2b", center: "#ffdd6e", delay: 0.44, phase: 0.0 },
+          { x: 134, y: 236, r: 36, petals: 11, kind: "hydrangea", c1: "#38bdf8", c2: "#164e8c", center: "#e0f2fe", delay: 0.48, phase: 1.9 },
+          { x: 290, y: 234, r: 36, petals: 11, kind: "ranunculus",c1: "#fb7185", c2: "#881337", center: "#fef08a", delay: 0.50, phase: 2.7 },
+          // Small accent buds
+          { x: 184, y: 248, r: 22, petals: 8,  kind: "ranunculus",c1: "#fbbf24", c2: "#92400e", center: "#fffbeb", delay: 0.54, phase: 0.9 },
+          { x: 244, y: 246, r: 22, petals: 8,  kind: "hydrangea", c1: "#60a5fa", c2: "#1e3a8a", center: "#dbeafe", delay: 0.56, phase: 2.1 },
+          { x: 116, y: 138, r: 20, petals: 7,  kind: "ranunculus",c1: "#c084fc", c2: "#4c1d95", center: "#f3e8ff", delay: 0.52, phase: 1.3 },
+          { x: 304, y: 136, r: 20, petals: 7,  kind: "peony",     c1: "#fb923c", c2: "#9a3412", center: "#ffedd5", delay: 0.54, phase: 3.4 },
+        ];
+      }
+
+      smoothstep(edge0, edge1, x) {
+        const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+        return t * t * (3 - 2 * t);
+      }
+
+      render(tSec) {
+        const t = ((tSec % this.duration) + this.duration) % this.duration;
+        const ctx = this.ctx;
+        const w = this.width;
+        const h = this.height;
+
+        ctx.save();
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(0, 0, w, h);
+
+        // Phase envelopes
+        const vaseIn = this.smoothstep(0.6, 2.5, t);
+        const bloomP = this.smoothstep(2.0, 6.4, t);
+        const dissolve = this.smoothstep(13.4, 15.8, t);
+        const sceneAlpha = 1 - dissolve;
+
+        // Gentle breathing camera zoom matching the reference video
+        const zoom = 1.0 + 0.14 * Math.sin(this.smoothstep(4.5, 13.5, t) * Math.PI);
+        const swayBase = Math.sin(t * 1.15) * 3.5;
+
+        // Spectral awakening & dissolve ribbons (0-2.4s & 13.4-16s)
+        const ribbonStrength = Math.max(1 - this.smoothstep(1.2, 3.0, t), dissolve);
+        if (ribbonStrength > 0.01) {
+          this.drawSpectralRibbons(ctx, t, ribbonStrength, w, h);
+        }
+
+        if (sceneAlpha > 0.01) {
+          ctx.save();
+          ctx.globalAlpha = sceneAlpha;
+          ctx.translate(w / 2, h * 0.56);
+          ctx.scale(zoom, zoom);
+          ctx.translate(-w / 2, -h * 0.56);
+
+          // 1. Back glass & water interior (stems visible inside)
+          this.drawVaseBack(ctx, vaseIn, t);
+
+          // 2. Stems growing upward out of the vase
+          for (const s of this.stems) {
+            const p = this.smoothstep(s.delay * 2.2, s.delay * 2.2 + 0.55, bloomP);
+            if (p <= 0.01) continue;
+            const sw = swayBase * p;
+            ctx.save();
+            ctx.strokeStyle = "#1fa87a";
+            ctx.lineWidth = 4.2;
+            ctx.lineCap = "round";
+            ctx.beginPath();
+            ctx.moveTo(s.x0, s.y0);
+            const xEnd = s.x0 + (s.x1 + sw - s.x0) * p;
+            const yEnd = s.y0 + (s.y1 - s.y0) * p;
+            const cx = s.x0 + (s.cx + sw * 0.5 - s.x0) * p;
+            const cy = s.y0 + (s.cy - s.y0) * p;
+            ctx.quadraticCurveTo(cx, cy, xEnd, yEnd);
+            ctx.stroke();
+
+            // Specular highlight along stem
+            ctx.strokeStyle = "rgba(130, 255, 200, 0.35)";
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // 3. Leaves
+          for (const lf of this.leaves) {
+            const p = this.smoothstep(lf.delay * 1.5, lf.delay * 1.5 + 0.45, bloomP);
+            if (p <= 0.01) continue;
+            const sw = Math.sin(t * 1.4 + lf.x * 0.03) * 0.06;
+            this.drawLeaf(ctx, lf.x + swayBase * 0.4, lf.y, lf.ang + sw, lf.len * p, lf.hue);
+          }
+
+          // 4. Layered Flowers
+          for (const fl of this.flowers) {
+            const p = this.smoothstep(fl.delay, fl.delay + 0.46, bloomP);
+            if (p <= 0.01) continue;
+            const fx = fl.x + Math.sin(t * 1.2 + fl.phase) * 3.2;
+            const fy = fl.y + Math.cos(t * 0.9 + fl.phase) * 1.8;
+            this.drawFlower(ctx, fl, fx, fy, p, t);
+          }
+
+          // 5. Front glass vase specular reflections & ribbed facets
+          this.drawVaseFront(ctx, vaseIn, t);
+
+          ctx.restore();
+        }
+
+        ctx.restore();
+        return this.canvas;
+      }
+
+      drawSpectralRibbons(ctx, t, strength, w, h) {
+        const bands = [
+          { x: 0.41, hue: 195 },
+          { x: 0.46, hue: 280 },
+          { x: 0.50, hue: 335 },
+          { x: 0.54, hue: 40 },
+          { x: 0.59, hue: 170 },
+        ];
+        ctx.save();
+        ctx.globalCompositeOperation = "screen";
+        for (let i = 0; i < bands.length; i++) {
+          const b = bands[i];
+          const bx = w * b.x + Math.sin(t * 2.1 + i * 1.3) * 16;
+          const grad = ctx.createLinearGradient(bx, 30, bx, h - 30);
+          const a = 0.75 * strength;
+          grad.addColorStop(0, `hsla(${b.hue}, 95%, 60%, 0)`);
+          grad.addColorStop(0.25, `hsla(${b.hue}, 95%, 62%, ${a})`);
+          grad.addColorStop(0.55, `hsla(${(b.hue + 35) % 360}, 95%, 68%, ${a * 1.15})`);
+          grad.addColorStop(0.85, `hsla(${b.hue}, 90%, 55%, ${a * 0.6})`);
+          grad.addColorStop(1, `hsla(${b.hue}, 95%, 60%, 0)`);
+          ctx.fillStyle = grad;
+          ctx.fillRect(bx - 6, 20, 12, h - 40);
+        }
+        ctx.restore();
+      }
+
+      drawLeaf(ctx, x, y, angle, len, hue) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(angle);
+        const grad = ctx.createLinearGradient(0, 0, 0, -len);
+        grad.addColorStop(0, `hsl(${hue}, 65%, 20%)`);
+        grad.addColorStop(0.65, `hsl(${hue}, 78%, 42%)`);
+        grad.addColorStop(1, `hsl(${hue + 14}, 90%, 66%)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(len * 0.38, -len * 0.45, 0, -len);
+        ctx.quadraticCurveTo(-len * 0.38, -len * 0.45, 0, 0);
+        ctx.fill();
+        ctx.strokeStyle = `hsla(${hue + 15}, 95%, 78%, 0.7)`;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(0, -2);
+        ctx.lineTo(0, -len * 0.88);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      drawFlower(ctx, fl, x, y, growth, t) {
+        ctx.save();
+        ctx.translate(x, y);
+        const r = fl.r * growth;
+        const rot = Math.sin(t * 0.7 + fl.phase) * 0.08;
+        ctx.rotate(rot);
+
+        // Dark halo behind flower so adjacent blooms stay crisp in Sobel ASCII
+        ctx.fillStyle = "rgba(0,0,0,0.45)";
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 1.06, 0, Math.PI * 2);
+        ctx.fill();
+
+        const rings = fl.kind === "hydrangea" ? 2 : 3;
+        for (let ring = 0; ring < rings; ring++) {
+          const ringScale = 1 - ring * 0.28;
+          const count = Math.max(5, fl.petals - ring * 3);
+          const pr = r * ringScale;
+          for (let i = 0; i < count; i++) {
+            const a = (i / count) * Math.PI * 2 + ring * 0.45;
+            ctx.save();
+            ctx.rotate(a);
+            const grad = ctx.createRadialGradient(0, -pr * 0.45, pr * 0.08, 0, -pr * 0.5, pr * 0.75);
+            grad.addColorStop(0, fl.c1);
+            grad.addColorStop(0.75, fl.c2);
+            grad.addColorStop(1, "#180610");
+            ctx.fillStyle = grad;
+
+            ctx.beginPath();
+            if (fl.kind === "hydrangea") {
+              ctx.ellipse(0, -pr * 0.52, pr * 0.36, pr * 0.42, 0, 0, Math.PI * 2);
+            } else {
+              ctx.moveTo(0, 0);
+              ctx.bezierCurveTo(pr * 0.42, -pr * 0.35, pr * 0.46, -pr * 0.95, 0, -pr);
+              ctx.bezierCurveTo(-pr * 0.46, -pr * 0.95, -pr * 0.42, -pr * 0.35, 0, 0);
+            }
+            ctx.fill();
+
+            // Bright outer rim for crisp Sobel contour lines
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.34)";
+            ctx.lineWidth = 1.25;
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        // Flower center
+        const cGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, r * 0.26);
+        cGrad.addColorStop(0, fl.center);
+        cGrad.addColorStop(1, fl.c2);
+        ctx.fillStyle = cGrad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.24, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+      }
+
+      drawVaseBack(ctx, p, t) {
+        if (p <= 0.01) return;
+        ctx.save();
+        ctx.globalAlpha = p;
+
+        // Vase body silhouette (classic pedestal vase matching the reference video)
+        const bodyGrad = ctx.createLinearGradient(150, 275, 270, 445);
+        bodyGrad.addColorStop(0, "rgba(65, 195, 255, 0.22)");
+        bodyGrad.addColorStop(0.5, "rgba(180, 120, 255, 0.14)");
+        bodyGrad.addColorStop(1, "rgba(45, 212, 191, 0.24)");
+        ctx.fillStyle = bodyGrad;
+
+        ctx.beginPath();
+        ctx.moveTo(164, 278);
+        ctx.bezierCurveTo(156, 330, 162, 378, 192, 400);
+        ctx.lineTo(195, 434);
+        ctx.lineTo(166, 456);
+        ctx.lineTo(254, 456);
+        ctx.lineTo(225, 434);
+        ctx.lineTo(228, 400);
+        ctx.bezierCurveTo(258, 378, 264, 330, 256, 278);
+        ctx.closePath();
+        ctx.fill();
+
+        // Water pool inside vase
+        const waterGrad = ctx.createLinearGradient(165, 315, 255, 398);
+        waterGrad.addColorStop(0, "rgba(56, 189, 248, 0.28)");
+        waterGrad.addColorStop(1, "rgba(20, 184, 166, 0.40)");
+        ctx.fillStyle = waterGrad;
+        ctx.beginPath();
+        ctx.moveTo(164, 322);
+        ctx.quadraticCurveTo(210, 328 + Math.sin(t * 2.2) * 2, 256, 322);
+        ctx.bezierCurveTo(258, 365, 246, 386, 226, 396);
+        ctx.lineTo(194, 396);
+        ctx.bezierCurveTo(174, 386, 162, 365, 164, 322);
+        ctx.fill();
+
+        ctx.restore();
+      }
+
+      drawVaseFront(ctx, p, t) {
+        if (p <= 0.01) return;
+        ctx.save();
+        ctx.globalAlpha = p;
+
+        const hueShift = Math.sin(t * 0.9) * 20;
+        // Outer luminous glass rim
+        ctx.strokeStyle = `hsla(${195 + hueShift}, 95%, 78%, 0.85)`;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(164, 278);
+        ctx.bezierCurveTo(156, 330, 162, 378, 192, 400);
+        ctx.lineTo(195, 434);
+        ctx.lineTo(166, 456);
+        ctx.lineTo(254, 456);
+        ctx.lineTo(225, 434);
+        ctx.lineTo(228, 400);
+        ctx.bezierCurveTo(258, 378, 264, 330, 256, 278);
+        ctx.stroke();
+
+        // Lip ellipse
+        ctx.strokeStyle = "rgba(220, 248, 255, 0.85)";
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.ellipse(210, 278, 46, 8, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Ribbed vertical glass specular highlights
+        const ribs = [-30, -14, 0, 14, 30];
+        for (let i = 0; i < ribs.length; i++) {
+          const rx = 210 + ribs[i];
+          ctx.strokeStyle = i % 2 === 0 ? "rgba(186, 230, 253, 0.45)" : "rgba(244, 180, 255, 0.35)";
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(rx, 286);
+          ctx.quadraticCurveTo(rx * 0.99 + 2, 345, 210 + ribs[i] * 0.45, 396);
+          ctx.stroke();
+        }
+
+        // Pedestal base glow
+        ctx.strokeStyle = "rgba(165, 243, 252, 0.78)";
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.ellipse(210, 456, 44, 6, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.restore();
+      }
+    }
+
+    // --- MAIN APP CONTROLLER ---
+    (function initApp() {
+      const appEl = document.getElementById("app");
+      const stageEl = document.getElementById("stage");
+      const canvas = document.getElementById("asciiCanvas");
+      const ctx = canvas.getContext("2d", { alpha: false });
+
+      const sampleCanvas = document.createElement("canvas");
+      const sampleCtx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+
+      const bloomCanvas = document.createElement("canvas");
+      const bloomCtx = bloomCanvas.getContext("2d");
+
+      const bouquet = new BouquetScene(420, 520);
+
+      // Media elements for uploaded video / image
+      const videoEl = document.createElement("video");
+      videoEl.playsInline = true;
+      videoEl.loop = true;
+      videoEl.muted = true;
+
+      let loadedImage = null;
+      let objectUrl = null;
+      let userAdjustedCols = false;
+
+      function defaultColsForWidth(w) {
+        return w >= 900 ? 112 : Math.max(48, Math.min(112, Math.round((w / 6.2) / 2) * 2));
+      }
+
+      const initialCols = defaultColsForWidth(stageEl.clientWidth || window.innerWidth);
+
+      const state = {
+        source: "demo", // "demo" | "video" | "image"
+        playing: true,
+        demoTime: 4.5, // start mid-bloom so first frame is immediately rich
+        mode: "ascii",
+        palette: "color",
+        rampKey: "classic",
+        cols: initialCols,
+        edges: 0.65,
+        saturation: 1.35,
+        bgTint: 0.18,
+        bloom: 0.40,
+        lastGrid: null,
+        pointer: null, // { x, y } in stage CSS coords
+        fps: 60,
+        lastFpsTs: performance.now(),
+        frameCounter: 0,
+        lastFrameTs: performance.now(),
+        idleTimer: null,
+      };
+
+      // UI references
+      const fpsText = document.getElementById("fpsText");
+      const gridText = document.getElementById("gridText");
+      const modeBadge = document.getElementById("modeBadge");
+      const playPauseBtn = document.getElementById("playPauseBtn");
+      const scrubber = document.getElementById("scrubber");
+      const scrubberWrap = document.getElementById("scrubberWrap");
+      const timeLabel = document.getElementById("timeLabel");
+      const muteBtn = document.getElementById("muteBtn");
+      const settingsBtn = document.getElementById("settingsBtn");
+      const settingsPopover = document.getElementById("settingsPopover");
+      const fileInput = document.getElementById("fileInput");
+      const dropOverlay = document.getElementById("dropOverlay");
+      const toastEl = document.getElementById("toast");
+
+      const srcBtns = {
+        demo: document.getElementById("srcDemoBtn"),
+        file: document.getElementById("srcFileBtn"),
+      };
+
+      function showToast(msg) {
+        toastEl.textContent = msg;
+        toastEl.classList.add("show");
+        clearTimeout(showToast._t);
+        showToast._t = setTimeout(() => toastEl.classList.remove("show"), 2200);
+      }
+
+      function formatSec(sec) {
+        if (!Number.isFinite(sec)) return "0:00";
+        const s = Math.max(0, Math.floor(sec));
+        return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+      }
+
+      function updateBadges() {
+        modeBadge.textContent = state.mode === "blocks" ? "BLOCKS ▀" : "ASCII + SOBEL";
+      }
+
+      function markActiveSource(key) {
+        Object.values(srcBtns).forEach((b) => b.classList.remove("active"));
+        if (key === "demo") srcBtns.demo.classList.add("active");
+        else srcBtns.file.classList.add("active");
+      }
+
+      function stopExternalMedia() {
+        videoEl.pause();
+        videoEl.removeAttribute("src");
+        if (objectUrl) {
+          URL.revokeObjectURL(objectUrl);
+          objectUrl = null;
+        }
+        loadedImage = null;
+      }
+
+      function switchToDemo() {
+        stopExternalMedia();
+        state.source = "demo";
+        state.playing = true;
+        playPauseBtn.textContent = "❚❚";
+        scrubberWrap.classList.remove("hidden");
+        muteBtn.classList.add("hidden");
+        scrubber.max = bouquet.duration;
+        markActiveSource("demo");
+      }
+
+      function handleFile(file) {
+        if (!file) return;
+        stopExternalMedia();
+        const url = URL.createObjectURL(file);
+        objectUrl = url;
+
+        if (file.type.startsWith("image/")) {
+          const img = new Image();
+          img.onload = () => {
+            loadedImage = img;
+            state.source = "image";
+            state.playing = false;
+            playPauseBtn.textContent = "▶";
+            scrubberWrap.classList.add("hidden");
+            muteBtn.classList.add("hidden");
+            markActiveSource("file");
+            showToast(`Загружено фото: ${file.name}`);
+          };
+          img.onerror = () => {
+            showToast("Не удалось открыть изображение");
+            switchToDemo();
+          };
+          img.src = url;
+        } else if (file.type.startsWith("video/")) {
+          videoEl.muted = true;
+          muteBtn.textContent = "🔇";
+          videoEl.src = url;
+          videoEl.onloadedmetadata = () => {
+            scrubber.max = videoEl.duration || 1;
+            scrubberWrap.classList.remove("hidden");
+            muteBtn.classList.remove("hidden");
+          };
+          videoEl.play().then(() => {
+            state.source = "video";
+            state.playing = true;
+            playPauseBtn.textContent = "❚❚";
+            markActiveSource("file");
+            showToast(`Воспроизведение: ${file.name}`);
+          }).catch(() => {
+            showToast("Не удалось запустить видео");
+            switchToDemo();
+          });
+        } else {
+          showToast("Поддерживаются только видео и изображения");
+          switchToDemo();
+        }
+      }
+
+      // Measure monospace char aspect ratio dynamically
+      function measureGlyphMetrics(fontSizePx) {
+        ctx.font = `600 ${fontSizePx}px ${getComputedStyle(document.body).getPropertyValue("--mono")}`;
+        const m = ctx.measureText("M");
+        const charW = Math.max(2, m.width);
+        const lineH = Math.max(4, fontSizePx * 1.12);
+        return { charW, lineH };
+      }
+
+      function syncColsUI(cols) {
+        document.getElementById("colsRange").value = String(cols);
+        document.getElementById("colsVal").textContent = String(cols);
+      }
+
+      function resizeCanvas() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const rect = stageEl.getBoundingClientRect();
+        const w = Math.max(1, Math.floor(rect.width));
+        const h = Math.max(1, Math.floor(rect.height));
+        canvas.width = Math.floor(w * dpr);
+        canvas.height = Math.floor(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        if (!userAdjustedCols) {
+          state.cols = defaultColsForWidth(w);
+          syncColsUI(state.cols);
+        }
+      }
+
+      syncColsUI(state.cols);
+      window.addEventListener("resize", resizeCanvas);
+      resizeCanvas();
+
+      function getCurrentSourceSurface(dt) {
+        if (state.source === "demo") {
+          if (state.playing) {
+            state.demoTime = (state.demoTime + dt) % bouquet.duration;
+          }
+          scrubber.value = state.demoTime.toFixed(2);
+          timeLabel.textContent = `${formatSec(state.demoTime)} / ${formatSec(bouquet.duration)}`;
+          const surf = bouquet.render(state.demoTime);
+          return { el: surf, w: surf.width, h: surf.height };
+        }
+        if (state.source === "image" && loadedImage) {
+          return { el: loadedImage, w: loadedImage.naturalWidth, h: loadedImage.naturalHeight };
+        }
+        if (state.source === "video" && videoEl.readyState >= 2) {
+          if (Number.isFinite(videoEl.duration)) {
+            scrubber.value = videoEl.currentTime.toFixed(2);
+            timeLabel.textContent = `${formatSec(videoEl.currentTime)} / ${formatSec(videoEl.duration)}`;
+          }
+          return { el: videoEl, w: videoEl.videoWidth, h: videoEl.videoHeight };
+        }
+        return null;
+      }
+
+      function renderFrame(now) {
+        requestAnimationFrame(renderFrame);
+
+        const dt = Math.min(0.1, Math.max(0, (now - state.lastFrameTs) / 1000));
+        state.lastFrameTs = now;
+
+        // FPS counter
+        state.frameCounter++;
+        if (now - state.lastFpsTs >= 400) {
+          state.fps = Math.round((state.frameCounter * 1000) / (now - state.lastFpsTs));
+          state.frameCounter = 0;
+          state.lastFpsTs = now;
+          fpsText.textContent = `${state.fps} FPS`;
+        }
+
+        const stageW = stageEl.clientWidth;
+        const stageH = stageEl.clientHeight;
+        if (stageW < 10 || stageH < 10) return;
+
+        const cols = state.cols;
+        // Derive font size so cols fits cleanly within stageW without horizontal clipping
+        let approxFont = Math.max(3.5, Math.min(22, (stageW * 0.96) / (cols * 0.602)));
+        let { charW, lineH } = measureGlyphMetrics(approxFont);
+        if (cols * charW > stageW * 0.96) {
+          approxFont *= (stageW * 0.96) / (cols * charW);
+          ({ charW, lineH } = measureGlyphMetrics(approxFont));
+        }
+        const rows = Math.max(12, Math.floor((stageH * 0.94) / lineH));
+
+        gridText.textContent = `${cols}×${rows}`;
+
+        const source = getCurrentSourceSurface(dt);
+        if (!source || !source.w || !source.h) return;
+
+        const sampleW = cols;
+        const sampleH = state.mode === "blocks" ? rows * 2 : rows;
+        if (sampleCanvas.width !== sampleW || sampleCanvas.height !== sampleH) {
+          sampleCanvas.width = sampleW;
+          sampleCanvas.height = sampleH;
+        }
+
+        // Aspect-fit (contain) onto black sampling buffer, compensating for cell aspect ratio
+        sampleCtx.fillStyle = "#000000";
+        sampleCtx.fillRect(0, 0, sampleW, sampleH);
+
+        const cellAspect = charW / (state.mode === "blocks" ? lineH * 0.5 : lineH);
+        const srcAspect = source.w / source.h;
+        const targetPixelAspect = (sampleW * cellAspect) / sampleH;
+
+        let drawW = sampleW;
+        let drawH = sampleH;
+        let drawX = 0;
+        let drawY = 0;
+        if (srcAspect > targetPixelAspect) {
+          drawH = sampleW * cellAspect / srcAspect;
+          drawY = (sampleH - drawH) * 0.5;
+        } else {
+          drawW = (sampleH * srcAspect) / cellAspect;
+          drawX = (sampleW - drawW) * 0.5;
+        }
+        sampleCtx.drawImage(source.el, drawX, drawY, drawW, drawH);
+
+        const imgData = sampleCtx.getImageData(0, 0, sampleW, sampleH).data;
+
+        const gridWidthPx = cols * charW;
+        const gridHeightPx = rows * lineH;
+        const originX = (stageW - gridWidthPx) * 0.5;
+        const originY = (stageH - gridHeightPx) * 0.5;
+
+        let pointerCell = null;
+        if (state.pointer) {
+          pointerCell = {
+            col: (state.pointer.x - originX) / charW,
+            row: (state.pointer.y - originY) / lineH,
+            radiusCols: Math.max(6, 120 / charW),
+          };
+        }
+
+        const grid = convertFrame(imgData, cols, rows, {
+          mode: state.mode,
+          ramp: RAMPS[state.rampKey],
+          edges: state.edges,
+          saturation: state.saturation,
+          bgTint: state.bgTint,
+          palette: state.palette,
+          pointer: pointerCell,
+        });
+        state.lastGrid = grid;
+
+        // Paint crisp HiDPI canvas
+        ctx.fillStyle = "#000000";
+        ctx.fillRect(0, 0, stageW, stageH);
+
+        ctx.font = `600 ${approxFont}px ${getComputedStyle(document.body).getPropertyValue("--mono")}`;
+        ctx.textBaseline = "top";
+        ctx.textAlign = "left";
+
+        const { glyphs, fg, bg } = grid;
+        for (let y = 0; y < rows; y++) {
+          const py = originY + y * lineH;
+          const rowOff = y * cols;
+          for (let x = 0; x < cols; x++) {
+            const i = rowOff + x;
+            const ch = glyphs[i];
+            if (ch === " ") continue;
+
+            const px = originX + x * charW;
+            const p3 = i * 3;
+            const br = bg[p3], bgc = bg[p3 + 1], bb = bg[p3 + 2];
+            if (br > 2 || bgc > 2 || bb > 2) {
+              ctx.fillStyle = `rgb(${br},${bgc},${bb})`;
+              ctx.fillRect(px, py, charW + 0.6, lineH + 0.4);
+            }
+            ctx.fillStyle = `rgb(${fg[p3]},${fg[p3 + 1]},${fg[p3 + 2]})`;
+            ctx.fillText(ch, px, py);
+          }
+        }
+
+        // Dual-pass subtle bloom
+        if (state.bloom > 0) {
+          const isNarrow = stageW < 640;
+          const bloomScale = isNarrow ? 0.2 : 0.25;
+          const bw = Math.max(64, Math.floor(stageW * bloomScale));
+          const bh = Math.max(64, Math.floor(stageH * bloomScale));
+          if (bloomCanvas.width !== bw || bloomCanvas.height !== bh) {
+            bloomCanvas.width = bw;
+            bloomCanvas.height = bh;
+          }
+          bloomCtx.clearRect(0, 0, bw, bh);
+          bloomCtx.drawImage(canvas, 0, 0, bw, bh);
+
+          ctx.save();
+          ctx.globalCompositeOperation = "screen";
+          ctx.filter = isNarrow ? "blur(8px)" : "blur(10px)";
+          ctx.globalAlpha = state.bloom * 0.75;
+          ctx.drawImage(bloomCanvas, 0, 0, stageW, stageH);
+          ctx.restore();
+        }
+      }
+
+      // --- UI WIRING ---
+      srcBtns.demo.addEventListener("click", switchToDemo);
+      srcBtns.file.addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", (e) => {
+        if (e.target.files && e.target.files[0]) handleFile(e.target.files[0]);
+        fileInput.value = "";
+      });
+
+      function togglePlayPause() {
+        if (state.source === "image") return;
+        state.playing = !state.playing;
+        if (state.source === "video") {
+          if (state.playing) videoEl.play();
+          else videoEl.pause();
+        }
+        playPauseBtn.textContent = state.playing ? "❚❚" : "▶";
+      }
+      playPauseBtn.addEventListener("click", togglePlayPause);
+
+      scrubber.addEventListener("input", () => {
+        const v = parseFloat(scrubber.value);
+        if (state.source === "demo") {
+          state.demoTime = v;
+        } else if (state.source === "video") {
+          videoEl.currentTime = v;
+        }
+      });
+
+      muteBtn.addEventListener("click", () => {
+        videoEl.muted = !videoEl.muted;
+        muteBtn.textContent = videoEl.muted ? "🔇" : "🔊";
+      });
+
+      settingsBtn.addEventListener("click", () => {
+        const open = settingsPopover.classList.toggle("open");
+        settingsBtn.classList.toggle("active", open);
+        appEl.classList.toggle("popover-open", open);
+      });
+
+      function setMode(mode) {
+        state.mode = mode;
+        document.querySelectorAll("#modeSeg button").forEach((b) =>
+          b.classList.toggle("active", b.dataset.mode === mode)
+        );
+        updateBadges();
+      }
+      document.getElementById("modeSeg").addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-mode]");
+        if (btn) setMode(btn.dataset.mode);
+      });
+
+      document.getElementById("paletteSeg").addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-palette]");
+        if (!btn) return;
+        state.palette = btn.dataset.palette;
+        document.querySelectorAll("#paletteSeg button").forEach((b) =>
+          b.classList.toggle("active", b === btn)
+        );
+      });
+
+      document.getElementById("rampSeg").addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-ramp]");
+        if (!btn) return;
+        state.rampKey = btn.dataset.ramp;
+        document.querySelectorAll("#rampSeg button").forEach((b) =>
+          b.classList.toggle("active", b === btn)
+        );
+      });
+
+      function bindSlider(id, valId, key, fmt) {
+        const el = document.getElementById(id);
+        const valEl = document.getElementById(valId);
+        el.addEventListener("input", () => {
+          if (key === "cols") userAdjustedCols = true;
+          state[key] = parseFloat(el.value);
+          valEl.textContent = fmt(state[key]);
+          updateBadges();
+        });
+      }
+      bindSlider("colsRange", "colsVal", "cols", (v) => String(Math.round(v)));
+      bindSlider("edgesRange", "edgesVal", "edges", (v) => v.toFixed(2));
+      bindSlider("satRange", "satVal", "saturation", (v) => v.toFixed(2));
+      bindSlider("tintRange", "tintVal", "bgTint", (v) => v.toFixed(2));
+      bindSlider("bloomRange", "bloomVal", "bloom", (v) => v.toFixed(2));
+
+      function toggleHud() {
+        appEl.classList.toggle("hud-hidden");
+      }
+      document.getElementById("hideHudBtn").addEventListener("click", toggleHud);
+      document.getElementById("restoreHudBtn").addEventListener("click", toggleHud);
+
+      function exportPng() {
+        const tmp = document.createElement("canvas");
+        tmp.width = canvas.width;
+        tmp.height = canvas.height;
+        const tctx = tmp.getContext("2d");
+        tctx.fillStyle = "#000000";
+        tctx.fillRect(0, 0, tmp.width, tmp.height);
+        tctx.drawImage(canvas, 0, 0);
+        const link = document.createElement("a");
+        link.download = `ascii-frame-${Date.now()}.png`;
+        link.href = tmp.toDataURL("image/png");
+        link.click();
+        showToast("PNG снимок сохранён");
+      }
+      document.getElementById("pngBtn").addEventListener("click", exportPng);
+
+      async function copyAsciiText() {
+        if (!state.lastGrid) return;
+        const { glyphs, cols, rows } = state.lastGrid;
+        const lines = [];
+        for (let y = 0; y < rows; y++) {
+          lines.push(glyphs.slice(y * cols, (y + 1) * cols).join(""));
+        }
+        try {
+          await navigator.clipboard.writeText(lines.join("\n"));
+          showToast("ASCII-кадр скопирован в буфер");
+        } catch {
+          showToast("Не удалось скопировать в буфер");
+        }
+      }
+      document.getElementById("copyBtn").addEventListener("click", copyAsciiText);
+
+      // Interactive pointer illumination + idle HUD dimming
+      function bumpIdle() {
+        appEl.classList.remove("idle");
+        clearTimeout(state.idleTimer);
+        state.idleTimer = setTimeout(() => appEl.classList.add("idle"), 3200);
+      }
+      stageEl.addEventListener("pointermove", (e) => {
+        const rect = stageEl.getBoundingClientRect();
+        state.pointer = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+        bumpIdle();
+      });
+      stageEl.addEventListener("pointerleave", () => {
+        state.pointer = null;
+      });
+      stageEl.addEventListener("pointerup", (e) => {
+        if (e.pointerType === "touch") state.pointer = null;
+      });
+      stageEl.addEventListener("pointercancel", (e) => {
+        if (e.pointerType === "touch") state.pointer = null;
+      });
+      canvas.addEventListener("pointerdown", () => {
+        if (settingsPopover.classList.contains("open")) {
+          settingsPopover.classList.remove("open");
+          settingsBtn.classList.remove("active");
+          appEl.classList.remove("popover-open");
+        }
+      });
+      document.addEventListener("pointerdown", bumpIdle);
+      bumpIdle();
+
+      // Drag & drop
+      window.addEventListener("dragover", (e) => {
+        e.preventDefault();
+        dropOverlay.classList.add("visible");
+      });
+      window.addEventListener("dragleave", (e) => {
+        if (e.relatedTarget === null) dropOverlay.classList.remove("visible");
+      });
+      window.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dropOverlay.classList.remove("visible");
+        const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (f) handleFile(f);
+      });
+
+      // Keyboard shortcuts
+      window.addEventListener("keydown", (e) => {
+        if (e.target.tagName === "INPUT") return;
+        if (e.code === "Space") {
+          e.preventDefault();
+          togglePlayPause();
+        } else if (e.key === "h" || e.key === "H" || e.key === "р" || e.key === "Р") {
+          toggleHud();
+        } else if (e.key === "b" || e.key === "B" || e.key === "и" || e.key === "И") {
+          setMode(state.mode === "ascii" ? "blocks" : "ascii");
+        } else if (e.key === "s" || e.key === "S" || e.key === "ы" || e.key === "Ы") {
+          exportPng();
+        }
+      });
+
+      updateBadges();
+      requestAnimationFrame(renderFrame);
+    })();
+  </script>
+</body>
+</html>
